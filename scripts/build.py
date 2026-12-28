@@ -63,7 +63,9 @@ def apply_overlay(target_dir: Path, cfg: dict):
     if orig_sha != cfg["reference_sha256"] or len(original) != cfg["reference_size"]:
         raise ValueError(f"{cfg['target']}: reference BIN mismatch")
 
-    source = b"\n".join((target_dir / "src" / name).read_bytes() for name in SOURCE_FILES)
+    source = b"\n".join(
+        (target_dir / "src" / name).read_bytes().replace(b"\r\n", b"\n") for name in SOURCE_FILES
+    )
     manifest = json.loads((target_dir / "src" / "flash_sweep.json").read_text(encoding="utf-8"))
     if manifest["reference_sha256"] != orig_sha:
         raise ValueError(f"{cfg['target']}: manifest reference_sha256 mismatch")

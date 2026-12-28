@@ -3,7 +3,7 @@
   "mount": "Nikon",
   "version": "V1.14",
   "reference_sha256": "33b4c23add2be953e98f543a408ea182daea10bbc25ba57acd4964c6f66d0e56",
-  "source_sha256": "dc037d985769856f029382c6bf1bb164397cdcd69cabc22522fa8df2d0823158",
+  "source_sha256": "85e9001ae499dabdeebde003926feb94a1421a498edecf9cf433450d61814c09",
   "symbols": {
     "STATE": 536977968,
     "RF_CACHE": 536878342,

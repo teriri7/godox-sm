@@ -139,7 +139,9 @@ def assemble_target(target_name, args):
     cave = int(cfg["cave_start"], 0)
     expected_hooks = {int(k, 0): v.lower() for k, v in cfg["expected_hooks"].items()}
 
-    source = b"\n".join((tdir / "src" / name).read_bytes() for name in SOURCE_FILES)
+    source = b"\n".join(
+        (tdir / "src" / name).read_bytes().replace(b"\r\n", b"\n") for name in SOURCE_FILES
+    )
     symbols, instructions, data = plan(source.decode("utf-8-sig"), original)
     data.update(
         assemble(

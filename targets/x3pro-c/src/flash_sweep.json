@@ -3,7 +3,7 @@
   "mount": "Canon",
   "version": "V1.22",
   "reference_sha256": "2e2b8a3b5ff70e62c4acddc406b055ea2625e4833a213e81863f96c0da5a911b",
-  "source_sha256": "1fa82f382e4966cd5f46d38daa2a1589f80a0ad5861ddf7590738419c800c841",
+  "source_sha256": "1b06ecf296417e5189042404e4ec20852f562187a7ae0034d3cbac7f9babdf9c",
   "symbols": {
     "STATE": 536981304,
     "RF_CACHE": 536878342,
