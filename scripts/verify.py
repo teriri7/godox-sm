@@ -68,6 +68,7 @@ class Machine:
         self.frames = []
         self.frequency_changes = self.id_changes = self.native_manager_calls = 0
         self.invalidations = self.queue_dispatches = self.native_sends = self.calls = 0
+        self.keep_awake_calls = [0, 0, 0]
         self.recent = deque(maxlen=20)
         self.done = False
         self.cancel_at_mask = False
@@ -121,7 +122,14 @@ class Machine:
             self.ret(self.language if key == 3 else 0)
         elif address == v["get_tick_ms"]:
             self.ret(self.now)
-        elif address in (v["reset_backlight"], v["reset_autooff"]):
+        elif address == v["reset_backlight"]:
+            self.keep_awake_calls[0] += 1
+            self.ret()
+        elif address == v["reset_autooff"]:
+            self.keep_awake_calls[1] += 1
+            self.ret()
+        elif address == v["reset_auto_poweroff"]:
+            self.keep_awake_calls[2] += 1
             self.ret()
         elif address == v["rf_manager"]:
             assert not self.read(self.state)
@@ -314,16 +322,20 @@ def verify_target(target_name: str, dist_dir: Path | None):
             assert not m.read(syms["STATE"]) and not m.read(syms["STATE"] + 1)
             assert m.read(syms["SM_OVERLAY"] + 0x14, 4) == 0
         click_entry(m)
+        m.keep_awake_calls = [0, 0, 0]
         m.write(syms["STATE"] + 2, 31)
         m.write(syms["STATE"] + 8, 99)
         for _ in range(5):
             m.deadline()
             m.tick()
-        assert m.read(syms["STATE"] + 1) == 2
+        assert m.read(syms["STATE"] + 1) == 1 and m.read(syms["STATE"]) == 1
+        assert (m.read(syms["STATE"] + 2), m.read(syms["STATE"] + 8), m.read(syms["STATE"] + 3)) == (0, 0, 0)
+        assert all(c >= 5 for c in m.keep_awake_calls)
         m.run(syms["sm_tick"], VIEW)
-        assert not m.read(syms["STATE"] + 1)
-        assert m.read(syms["SM_OVERLAY"] + 0x14, 4) == 0
-    print(f"[{target_name}] GUI (ZH/EN), left-edge swipe bar z-order, 30 cycles, teardown, auto-exit PASSED.")
+        assert m.read(syms["STATE"] + 1) == 1
+        assert m.read(syms["SM_OVERLAY"] + 0x14, 4) == VIEW + 4
+        swipe_exit(m)
+    print(f"[{target_name}] GUI (ZH/EN), left-edge swipe bar z-order, 30 cycles, continuous wrap, keep-awake & swipe-exit PASSED.")
 
     # 2. RF interference & concurrency verification
     for entry in (v["rf_fifo4"], v["rf_fifo2"], v["rf_queue_tick"]):
@@ -402,12 +414,22 @@ def verify_target(target_name: str, dist_dir: Path | None):
                     if batch == 3:
                         assert m.read(syms["STATE"] + 4, 4) == (m.now + 15) & 0xFFFFFFFF
                 assert m.frames[start:] == expected_pair(channel, wireless_id)
-        assert m.read(syms["STATE"] + 1) == 2 and not m.read(syms["STATE"])
-        assert m.frequency_changes == 31 + int(original_channel != 0) + int(original_channel != 31)
-        assert m.id_changes == 3199 + int(original_id != 0) + int(original_id != 99)
+        assert m.read(syms["STATE"] + 1) == 1 and m.read(syms["STATE"]) == 1
+        assert (m.read(syms["STATE"] + 2), m.read(syms["STATE"] + 8), m.read(syms["STATE"] + 3)) == (0, 0, 0)
         assert len(m.frames) == 108800
+        assert all(c > 0 for c in m.keep_awake_calls)
+        # Verify continuous wrap into round 2: CH 01 / ID 00 fires cleanly.
+        for _ in range(5):
+            m.deadline()
+            m.tick()
+        assert m.frames[108800:] == expected_pair(0, 0)
+        assert (m.read(syms["STATE"] + 2), m.read(syms["STATE"] + 8), m.read(syms["STATE"] + 3)) == (0, 1, 0)
         m.run(syms["sweep_stop"])
-    print(f"[{target_name}] Full 3200 CH/ID x 108800 frames sweep (4 start states + wrap) PASSED.")
+        assert not m.read(syms["STATE"]) and not m.read(syms["STATE"] + 1)
+        assert (m.channel, m.radio_id) == (original_channel, original_id)
+        assert m.frequency_changes == 32 + 2 * int(original_channel != 0)
+        assert m.id_changes == 3200 + 2 * int(original_id != 0)
+    print(f"[{target_name}] Full 3200 CH/ID x 108800 frames + round-2 wrap & keep-awake (4 start states) PASSED.")
 
 
 def main():

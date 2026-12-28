@@ -39,6 +39,7 @@ fast_sweep_tick:
 fast_sweep_active:
 4 bl 0x08022cd0
 4 bl 0x0802c4b4
+4 bl 0x08022f94
 4 bl 0x08031408
 2 ldr r1,[r4,#4]
 2 subs r1,r0,r1
@@ -182,7 +183,9 @@ fast_advance_id:
 2 ldrb r1,[r4,#2]
 2 adds r1,#1
 2 cmp r1,#@CHANNEL_COUNT
-2 bcs @fast_scan_finished
+2 bcc @fast_store_ch
+2 movs r1,#0
+fast_store_ch:
 2 strb r1,[r4,#2]
 2 movs r1,#0
 fast_next_pair:

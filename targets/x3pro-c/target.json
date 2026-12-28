@@ -49,6 +49,7 @@
     "get_tick_ms": "0x08031408",
     "reset_backlight": "0x08022CD0",
     "reset_autooff": "0x0802C4B4",
+    "reset_auto_poweroff": "0x08022F94",
     "rf_manager": "0x0802F78C",
     "rf_countdown": "0x0802FC28",
     "rf_set_frequency": "0x0802EFC8",
