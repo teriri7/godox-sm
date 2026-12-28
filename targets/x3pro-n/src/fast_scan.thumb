@@ -1,0 +1,317 @@
+; Fast 15 ms scheduler + native left-edge swipe bar preservation for X3Pro N V1.14.
+; Owner +0, physical CH/ID +10/+11, saved CH/ID +18/+19, TX permission +20.
+.equ FAST_SETTLE_MS 15
+
+.org 0x0802ed98
+4 b.w @fast_fifo4_gate
+2 nop
+.org 0x0802ee00
+4 b.w @fast_fifo2_gate
+2 nop
+.org 0x0802ee70
+4 b.w @fast_queue_gate
+.org 0x0808c32c
+.word @fast_menu_case+1
+.org 0x081cd000
+
+fast_rf_tick_hook:
+2 push {r4,lr}
+4 addr r4,@STATE
+2 ldrb r3,[r4]
+2 cmp r3,#1
+2 beq @fast_radio_manager_done
+4 bl 0x0802f768
+fast_radio_manager_done:
+4 pop.w {r4,lr}
+4 b.w @fast_sweep_tick
+
+fast_sweep_tick:
+4 stmdb sp!,{r4,r5,r6,r7,r8,r9,r10,lr}
+4 addr r4,@STATE
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+2 beq @fast_sweep_active
+2 ldrb r0,[r4]
+2 cmp r0,#1
+4 bne.w @fast_sweep_return
+4 bl @fast_sweep_stop
+4 b.w @fast_sweep_return
+fast_sweep_active:
+4 bl 0x08022c30
+4 bl 0x0802c454
+4 bl 0x080313b8
+2 ldr r1,[r4,#4]
+2 subs r1,r0,r1
+4 bmi.w @fast_sweep_return
+
+4 mrs r8,primask
+2 cpsid i
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+4 bne.w @fast_sweep_yield
+4 addr r5,@RF_CACHE
+2 ldrb r0,[r5]
+2 ldrb r1,[r5,#3]
+2 orrs r0,r1
+2 ldrb r1,[r5,#5]
+2 orrs r0,r1
+2 ldrb r1,[r5,#6]
+2 orrs r0,r1
+4 bne.w @fast_sweep_yield
+2 ldrb r0,[r5,#1]
+2 ldrb r1,[r5,#2]
+2 cmp r0,r1
+4 bne.w @fast_sweep_yield
+2 ldrb r0,[r5,#10]
+2 cmp r0,#2
+4 bne.w @fast_sweep_yield
+2 movs r6,#0
+4 addr r0,@RF_DISABLED
+2 ldrb r0,[r0]
+2 cmp r0,r6
+4 bne.w @fast_sweep_yield
+4 addr r0,@RF_LOCK
+2 ldrb r0,[r0]
+2 cmp r0,r6
+4 bne.w @fast_sweep_yield
+4 ldrb.w r9,[r5,#9]
+4 ldrb.w r10,[r5,#8]
+4 cmp.w r9,#@CHANNEL_COUNT
+4 bcs.w @fast_sweep_yield
+4 cmp.w r10,#@ID_COUNT
+4 bcs.w @fast_sweep_yield
+2 ldrb r0,[r4,#2]
+2 cmp r0,#@CHANNEL_COUNT
+4 bcs.w @fast_scan_finished
+2 ldrb r1,[r4,#8]
+2 cmp r1,#@ID_COUNT
+4 bcs.w @fast_scan_finished
+2 ldrb r6,[r4,#3]
+2 cmp r6,#@GROUP_COUNT
+4 bhi.w @fast_scan_finished
+2 lsls r1,r6,#30
+4 bne.w @fast_scan_finished
+2 ldrb r1,[r4]
+2 cmp r1,#1
+2 beq @fast_radio_owned
+4 strb.w r9,[r4,#18]
+4 strb.w r10,[r4,#19]
+4 strb.w r9,[r4,#10]
+4 strb.w r10,[r4,#11]
+2 movs r1,#1
+2 strb r1,[r4]
+fast_radio_owned:
+4 ldrb.w r9,[r4,#10]
+4 ldrb.w r10,[r4,#11]
+2 cmp r0,r9
+2 beq @fast_scan_sync
+4 bl 0x0802efa4
+2 ldrb r0,[r4,#2]
+2 strb r0,[r4,#10]
+fast_scan_sync:
+2 ldrb r0,[r4,#8]
+2 cmp r0,r10
+2 beq @fast_scan_send
+4 bl 0x0802f01c
+2 ldrb r0,[r4,#8]
+2 strb r0,[r4,#11]
+
+fast_scan_send:
+2 movs r0,#1
+2 strb r0,[r4,#20]
+4 addr r7,@RF_PACKET
+2 ldr r7,[r7]
+2 cmp r6,#@GROUP_COUNT
+2 beq @fast_scan_fire
+2 adds r5,r6,#@GROUPS_PER_BURST
+fast_scan_group:
+2 mov r0,r6
+2 movs r1,#0xb1
+2 movs r2,#1
+4 bl @fast_send_frame
+2 mov r0,r6
+2 movs r1,#0xbc
+2 movs r2,#@M_POWER_FULL
+4 bl @fast_send_frame
+2 adds r6,#1
+2 cmp r6,r5
+2 bne @fast_scan_group
+2 b @fast_scan_restore_packet
+
+fast_scan_fire:
+2 movs r0,#0x19
+4 bl 0x0802ca78
+2 movs r0,#100
+4 bl 0x0802b5ac
+2 movs r0,#0x19
+4 bl 0x0802ca78
+fast_scan_restore_packet:
+4 addr r0,@RF_PACKET
+2 str r7,[r0]
+2 movs r0,#0
+2 strb r0,[r4,#20]
+2 movs r0,#0x36
+4 bl 0x0802e860
+4 bl 0x080313b8
+2 ldrb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 beq @fast_advance_id
+2 adds r1,#@GROUPS_PER_BURST
+2 strb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 bne @fast_save_deadline
+2 adds r0,#@FAST_SETTLE_MS
+2 b @fast_save_deadline
+
+fast_advance_id:
+2 ldrb r1,[r4,#8]
+2 adds r1,#1
+2 cmp r1,#@ID_COUNT
+2 bcc @fast_next_pair
+2 ldrb r1,[r4,#2]
+2 adds r1,#1
+2 cmp r1,#@CHANNEL_COUNT
+2 bcs @fast_scan_finished
+2 strb r1,[r4,#2]
+2 movs r1,#0
+fast_next_pair:
+2 strb r1,[r4,#8]
+2 movs r1,#0
+2 strb r1,[r4,#3]
+fast_save_deadline:
+2 str r0,[r4,#4]
+2 b @fast_sweep_unlock
+
+fast_scan_finished:
+4 bl @fast_sweep_release
+2 movs r1,#@SWEEP_FINISHED
+2 strb r1,[r4,#1]
+2 b @fast_sweep_unlock
+fast_sweep_yield:
+2 ldrb r0,[r4]
+2 cmp r0,#1
+2 bne @fast_sweep_unlock
+4 bl @fast_sweep_release
+2 movs r0,#0
+2 strb r0,[r4,#3]
+4 bl 0x080313b8
+2 str r0,[r4,#4]
+fast_sweep_unlock:
+4 msr primask,r8
+fast_sweep_return:
+4 pop.w {r4,r5,r6,r7,r8,r9,r10,pc}
+
+fast_send_frame:
+4 b.w 0x0802ca94
+
+
+fast_sweep_start:
+2 push {r4,lr}
+4 bl @fast_sweep_stop
+4 addr r4,@STATE
+4 bl 0x080313b8
+4 add.w r0,r0,#@FIRST_CH_MS
+2 str r0,[r4,#4]
+2 movs r3,#0
+2 strb r3,[r4,#2]
+2 strb r3,[r4,#3]
+2 strb r3,[r4,#8]
+2 movs r3,#@SWEEP_ACTIVE
+2 strb r3,[r4,#1]
+2 pop {r4,pc}
+
+fast_sweep_stop:
+4 stmdb sp!,{r4,r5,r6,lr}
+4 mrs r6,primask
+2 cpsid i
+4 addr r4,@STATE
+2 movs r0,#0
+2 strb r0,[r4,#1]
+4 bl @fast_sweep_release
+4 msr primask,r6
+4 pop.w {r4,r5,r6,pc}
+
+fast_sweep_release:
+4 stmdb sp!,{r4,r5,r6,lr}
+4 addr r4,@STATE
+2 ldrb r0,[r4]
+2 cmp r0,#1
+2 bne @fast_release_done
+2 movs r0,#0
+2 strb r0,[r4,#20]
+2 ldrb r0,[r4,#18]
+2 ldrb r1,[r4,#10]
+2 cmp r0,r1
+2 beq @fast_release_id
+4 bl 0x0802efa4
+fast_release_id:
+2 ldrb r0,[r4,#19]
+2 ldrb r1,[r4,#11]
+2 cmp r0,r1
+2 beq @fast_release_idle
+4 bl 0x0802f01c
+fast_release_idle:
+2 movs r0,#0x36
+4 bl 0x0802e860
+2 movs r0,#0
+2 strb r0,[r4]
+fast_release_done:
+4 pop.w {r4,r5,r6,pc}
+
+fast_fifo4_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 bne @fast_fifo4_native
+4 addr r12,@STATE
+4 ldrb.w r12,[r12,#20]
+4 cmp.w r12,#1
+2 bne @fast_fifo_denied
+fast_fifo4_native:
+2 push {r4,lr}
+4 bl 0x0802ec38
+4 b.w 0x0802ed9e
+fast_fifo2_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 bne @fast_fifo2_native
+4 addr r12,@STATE
+4 ldrb.w r12,[r12,#20]
+4 cmp.w r12,#1
+2 bne @fast_fifo_denied
+fast_fifo2_native:
+2 push {r4,lr}
+4 bl 0x0802ec38
+4 b.w 0x0802ee06
+fast_fifo_denied:
+2 bx lr
+
+fast_queue_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 beq @fast_fifo_denied
+4 addr r3,@RF_DISABLED
+2 ldrb r3,[r3]
+4 b.w 0x0802ee74
+
+; Keep SettingsView's native left-edge swipe bar (VIEW+0x37EC) above SM_OVERLAY
+; by inserting SM_OVERLAY immediately after the scroll container (VIEW+0x98).
+fast_menu_case:
+2 mov r0,r5
+4 bl @sm_enter
+4 addr r1,@SM_OVERLAY
+2 ldr r2,[r1,#0x14]
+2 adds r0,r5,#4
+2 cmp r0,r2
+2 bne @fast_menu_case_done
+4 bl 0x0809492a
+2 adds r0,r5,#4
+4 add.w r1,r5,#0x98
+4 addr r2,@SM_OVERLAY
+4 bl 0x08094958
+2 adds r0,r5,#4
+4 bl 0x0809caa8
+fast_menu_case_done:
+4 b.w 0x0808c2f4

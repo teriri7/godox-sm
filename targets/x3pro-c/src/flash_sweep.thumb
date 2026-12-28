@@ -1,0 +1,218 @@
+; X3Pro C V1.22 SM radio scheduler, followed by sm_mode_ui.thumb.
+; One pass in CH-major order, configuring and firing each ID before advancing.
+; STATE: +1 status, +2 channel index, +3 group phase, +4 deadline, +8 ID.
+.equ STATE       0x2001af38
+.equ RF_CACHE    0x20001d06
+.equ RF_PACKET   0x20001d14
+.equ RF_DISABLED 0x20001966
+.equ RF_LOCK     0x20001998
+.equ M_POWER_FULL 0x00
+.equ GROUP_COUNT 16
+.equ GROUPS_PER_BURST 4
+.equ CHANNEL_COUNT 32
+.equ ID_COUNT 100
+.equ SWEEP_ACTIVE 1
+.equ SWEEP_FINISHED 2
+.equ FIRST_CH_MS 40
+.equ CONFIG_SETTLE_MS 30
+
+
+.org 0x0802b338
+4 bl @rf_tick_hook
+.org 0x081b0a40
+
+; Main loop hook, after the original radio manager. All delays between phases
+; are deadlines; interrupts are masked only while the short burst owns the RF.
+rf_tick_hook:
+4 b.w @fast_rf_tick_hook
+2 nop
+4 pop.w {r4,lr}
+4 b.w @sweep_tick
+
+sweep_tick:
+4 stmdb sp!,{r4,r5,r6,r7,r8,r9,r10,lr}
+4 addr r4,@STATE
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+4 bne.w @sweep_return
+4 bl 0x08022cd0
+4 bl 0x0802c4b4
+4 bl 0x08031408
+2 ldr r1,[r4,#4]
+2 subs r1,r0,r1
+4 bmi.w @sweep_return
+
+4 mrs r8,primask
+2 cpsid i
+; Settings can be closed from the GUI. Recheck after taking RF ownership.
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+4 bne.w @sweep_unlock
+4 addr r5,@RF_CACHE
+2 ldrb r0,[r5]
+2 ldrb r1,[r5,#3]
+2 orrs r0,r1
+2 ldrb r1,[r5,#5]
+2 orrs r0,r1
+2 ldrb r1,[r5,#6]
+2 orrs r0,r1
+4 bne.w @sweep_unlock
+2 ldrb r0,[r5,#1]
+2 ldrb r1,[r5,#2]
+2 cmp r0,r1
+4 bne.w @sweep_unlock
+2 ldrb r0,[r5,#10]
+2 cmp r0,#2
+4 bne.w @sweep_unlock
+4 addr r0,@RF_DISABLED
+2 ldrb r0,[r0]
+2 cmp r0,#0
+4 bne.w @sweep_unlock
+4 addr r0,@RF_LOCK
+2 ldrb r0,[r0]
+2 cmp r0,#0
+4 bne.w @sweep_unlock
+4 ldrb.w r9,[r5,#9]   ; cached channel (zero-based)
+4 ldrb.w r10,[r5,#8]  ; cached ID
+4 cmp.w r9,#@CHANNEL_COUNT
+4 bcs.w @sweep_unlock
+4 cmp.w r10,#@ID_COUNT
+4 bcs.w @sweep_unlock
+2 ldrb r0,[r4,#2]
+2 cmp r0,#@CHANNEL_COUNT
+4 bcs.w @scan_finished
+2 ldrb r1,[r4,#8]
+2 cmp r1,#@ID_COUNT
+4 bcs.w @scan_finished
+2 ldrb r6,[r4,#3]
+2 cmp r6,#@GROUP_COUNT
+4 bhi.w @scan_finished
+2 lsls r1,r6,#30
+4 bne.w @scan_finished
+2 cmp r0,r9
+2 beq @scan_sync
+4 bl 0x0802efc8
+scan_sync:
+2 ldrb r0,[r4,#8]
+2 cmp r0,r10
+2 beq @scan_send
+4 bl 0x0802f040
+
+scan_send:
+4 addr r7,@RF_PACKET
+2 ldr r7,[r7]
+; Phase is the first group address (0, 4, 8, 12), then 16 to fire this pair.
+; Split configuration across main loop iterations to limit IRQ masking.
+; The native settings sender maps numeric groups 0-9 to 0x00-0x09 and
+; lettered groups A-F to 0x0a-0x0f. Mode and power are addressed messages.
+2 cmp r6,#@GROUP_COUNT
+2 beq @scan_fire
+2 adds r5,r6,#@GROUPS_PER_BURST
+scan_group:
+2 mov r0,r6
+2 movs r1,#0xb1
+2 movs r2,#1
+4 bl @send_frame
+2 mov r0,r6
+2 movs r1,#0xbc
+2 movs r2,#@M_POWER_FULL
+4 bl @send_frame
+2 adds r6,#1
+2 cmp r6,r5
+2 bne @scan_group
+2 b @scan_restore_packet
+
+scan_fire:
+; Use the stock normal-sync trigger: D5 19 twice, 100 us apart.
+; Unlike the A9 B4 message this two-byte frame has no group field.
+2 movs r0,#0x19
+4 bl 0x0802cac0
+2 movs r0,#100
+4 bl 0x0802b5dc
+2 movs r0,#0x19
+4 bl 0x0802cac0
+scan_restore_packet:
+4 addr r0,@RF_PACKET
+2 str r7,[r0]
+; Leave the original software cache untouched and restore RF before yielding.
+2 ldrb r0,[r4,#2]
+2 cmp r0,r9
+2 beq @restore_id
+2 mov r0,r9
+4 bl 0x0802efc8
+restore_id:
+2 ldrb r0,[r4,#8]
+2 cmp r0,r10
+2 beq @rf_idle
+2 mov r0,r10
+4 bl 0x0802f040
+rf_idle:
+2 movs r0,#0x36
+4 bl 0x0802e88c
+4 bl 0x08031408
+2 ldrb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 beq @advance_id
+2 adds r1,#@GROUPS_PER_BURST
+2 strb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 bne @save_deadline
+2 adds r0,#@CONFIG_SETTLE_MS
+2 b @save_deadline
+
+advance_id:
+2 ldrb r1,[r4,#8]
+2 adds r1,#1
+2 cmp r1,#@ID_COUNT
+2 bcc @next_pair
+2 ldrb r1,[r4,#2]
+2 adds r1,#1
+2 cmp r1,#@CHANNEL_COUNT
+2 bcs @scan_finished
+2 strb r1,[r4,#2]
+2 movs r1,#0
+next_pair:
+2 strb r1,[r4,#8]
+2 movs r1,#0
+2 strb r1,[r4,#3]
+save_deadline:
+2 str r0,[r4,#4]
+2 b @sweep_unlock
+
+scan_finished:
+; Radio work has stopped. The Settings tick will detach the overlay.
+2 movs r1,#@SWEEP_FINISHED
+2 strb r1,[r4,#1]
+sweep_unlock:
+4 msr primask,r8
+sweep_return:
+4 pop.w {r4,r5,r6,r7,r8,r9,r10,pc}
+
+send_frame:
+; Native sender already includes a 600 us transmit dwell and SIDLE cleanup.
+; Do not add a second per-packet delay.
+4 b.w 0x0802cadc
+
+
+; Start/stop are the only RF interfaces exposed to the screen.
+sweep_start:
+4 b.w @fast_sweep_start
+.hex 00 bf 00 bf 00 bf
+4 bl 0x08031408
+4 add.w r0,r0,#@FIRST_CH_MS
+2 str r0,[r4,#4]
+2 movs r3,#0
+2 strb r3,[r4,#2]
+2 strb r3,[r4,#3]
+2 strb r3,[r4,#8]
+2 movs r3,#@SWEEP_ACTIVE
+2 strb r3,[r4,#1]
+2 pop {r4,pc}
+
+sweep_stop:
+4 b.w @fast_sweep_stop
+.hex 00 bf 00 bf
+2 movs r2,#0
+2 strb r2,[r1,#1]
+2 bx lr
+

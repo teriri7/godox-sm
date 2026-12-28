@@ -1,0 +1,337 @@
+; Added to the archived 8c248072f581 build after its fixed UI/resource block.
+; Owner +0, physical CH/ID +10/+11, saved CH/ID +18/+19, TX permission +20.
+.equ FAST_SETTLE_MS 15
+
+.org 0x0802edc4
+4 b.w @fast_fifo4_gate
+2 nop
+.org 0x0802ee2c
+4 b.w @fast_fifo2_gate
+2 nop
+.org 0x0802ee9c
+4 b.w @fast_queue_gate
+.org 0x0808e720
+.word @fast_menu_case+1
+.org 0x081d0000
+
+fast_rf_tick_hook:
+2 push {r4,lr}
+4 addr r4,@STATE
+2 ldrb r3,[r4]
+2 cmp r3,#1
+2 beq @fast_radio_manager_done
+4 bl 0x0802f78c
+fast_radio_manager_done:
+4 pop.w {r4,lr}
+4 b.w @fast_sweep_tick
+
+fast_sweep_tick:
+4 stmdb sp!,{r4,r5,r6,r7,r8,r9,r10,lr}
+4 addr r4,@STATE
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+2 beq @fast_sweep_active
+2 ldrb r0,[r4]
+2 cmp r0,#1
+4 bne.w @fast_sweep_return
+4 bl @fast_sweep_stop
+4 b.w @fast_sweep_return
+fast_sweep_active:
+4 bl 0x08022cd0
+4 bl 0x0802c4b4
+4 bl 0x08031408
+2 ldr r1,[r4,#4]
+2 subs r1,r0,r1
+4 bmi.w @fast_sweep_return
+
+4 mrs r8,primask
+2 cpsid i
+; Settings can be closed from the GUI. Recheck after taking RF ownership.
+2 ldrb r0,[r4,#1]
+2 cmp r0,#@SWEEP_ACTIVE
+4 bne.w @fast_sweep_yield
+4 addr r5,@RF_CACHE
+2 ldrb r0,[r5]
+2 ldrb r1,[r5,#3]
+2 orrs r0,r1
+2 ldrb r1,[r5,#5]
+2 orrs r0,r1
+2 ldrb r1,[r5,#6]
+2 orrs r0,r1
+4 bne.w @fast_sweep_yield
+2 ldrb r0,[r5,#1]
+2 ldrb r1,[r5,#2]
+2 cmp r0,r1
+4 bne.w @fast_sweep_yield
+2 ldrb r0,[r5,#10]
+2 cmp r0,#2
+4 bne.w @fast_sweep_yield
+; Native countdown and lock must remain idle. Ownership uses STATE only.
+2 movs r6,#0
+4 addr r0,@RF_DISABLED
+2 ldrb r0,[r0]
+2 cmp r0,r6
+4 bne.w @fast_sweep_yield
+4 addr r0,@RF_LOCK
+2 ldrb r0,[r0]
+2 cmp r0,r6
+4 bne.w @fast_sweep_yield
+4 ldrb.w r9,[r5,#9]   ; cached channel (zero-based)
+4 ldrb.w r10,[r5,#8]  ; cached ID
+4 cmp.w r9,#@CHANNEL_COUNT
+4 bcs.w @fast_sweep_yield
+4 cmp.w r10,#@ID_COUNT
+4 bcs.w @fast_sweep_yield
+2 ldrb r0,[r4,#2]
+2 cmp r0,#@CHANNEL_COUNT
+4 bcs.w @fast_scan_finished
+2 ldrb r1,[r4,#8]
+2 cmp r1,#@ID_COUNT
+4 bcs.w @fast_scan_finished
+2 ldrb r6,[r4,#3]
+2 cmp r6,#@GROUP_COUNT
+4 bhi.w @fast_scan_finished
+2 lsls r1,r6,#30
+4 bne.w @fast_scan_finished
+; Capture the original RF only on acquisition. Native software cache stays put.
+2 ldrb r1,[r4]
+2 cmp r1,#1
+2 beq @fast_radio_owned
+4 strb.w r9,[r4,#18]
+4 strb.w r10,[r4,#19]
+4 strb.w r9,[r4,#10]
+4 strb.w r10,[r4,#11]
+2 movs r1,#1
+2 strb r1,[r4]
+fast_radio_owned:
+; Physical shadow is independent of the native cache, which still has original RF.
+4 ldrb.w r9,[r4,#10]
+4 ldrb.w r10,[r4,#11]
+2 cmp r0,r9
+2 beq @fast_scan_sync
+4 bl 0x0802efc8
+2 ldrb r0,[r4,#2]
+2 strb r0,[r4,#10]
+fast_scan_sync:
+2 ldrb r0,[r4,#8]
+2 cmp r0,r10
+2 beq @fast_scan_send
+4 bl 0x0802f040
+2 ldrb r0,[r4,#8]
+2 strb r0,[r4,#11]
+
+fast_scan_send:
+; Queue IRQ cannot run here. Only this masked burst may enter a FIFO sender.
+2 movs r0,#1
+2 strb r0,[r4,#20]
+4 addr r7,@RF_PACKET
+2 ldr r7,[r7]
+; Phase is the first group address (0, 4, 8, 12), then 16 to fire this pair.
+; Split configuration across main loop iterations to limit IRQ masking.
+; The native settings sender maps numeric groups 0-9 to 0x00-0x09 and
+; lettered groups A-F to 0x0a-0x0f. Mode and power are addressed messages.
+2 cmp r6,#@GROUP_COUNT
+2 beq @fast_scan_fire
+2 adds r5,r6,#@GROUPS_PER_BURST
+fast_scan_group:
+2 mov r0,r6
+2 movs r1,#0xb1
+2 movs r2,#1
+4 bl @fast_send_frame
+2 mov r0,r6
+2 movs r1,#0xbc
+2 movs r2,#@M_POWER_FULL
+4 bl @fast_send_frame
+2 adds r6,#1
+2 cmp r6,r5
+2 bne @fast_scan_group
+2 b @fast_scan_restore_packet
+
+fast_scan_fire:
+; Use the stock normal-sync trigger: D5 19 twice, 100 us apart.
+; Unlike the A9 B4 message this two-byte frame has no group field.
+2 movs r0,#0x19
+4 bl 0x0802cac0
+2 movs r0,#100
+4 bl 0x0802b5dc
+2 movs r0,#0x19
+4 bl 0x0802cac0
+fast_scan_restore_packet:
+4 addr r0,@RF_PACKET
+2 str r7,[r0]
+2 movs r0,#0
+2 strb r0,[r4,#20]
+2 movs r0,#0x36
+4 bl 0x0802e88c
+4 bl 0x08031408
+2 ldrb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 beq @fast_advance_id
+2 adds r1,#@GROUPS_PER_BURST
+2 strb r1,[r4,#3]
+2 cmp r1,#@GROUP_COUNT
+2 bne @fast_save_deadline
+2 adds r0,#@FAST_SETTLE_MS
+2 b @fast_save_deadline
+
+fast_advance_id:
+2 ldrb r1,[r4,#8]
+2 adds r1,#1
+2 cmp r1,#@ID_COUNT
+2 bcc @fast_next_pair
+2 ldrb r1,[r4,#2]
+2 adds r1,#1
+2 cmp r1,#@CHANNEL_COUNT
+2 bcs @fast_scan_finished
+2 strb r1,[r4,#2]
+2 movs r1,#0
+fast_next_pair:
+2 strb r1,[r4,#8]
+2 movs r1,#0
+2 strb r1,[r4,#3]
+fast_save_deadline:
+2 str r0,[r4,#4]
+2 b @fast_sweep_unlock
+
+fast_scan_finished:
+4 bl @fast_sweep_release
+; Radio is restored before the Settings tick detaches the overlay.
+2 movs r1,#@SWEEP_FINISHED
+2 strb r1,[r4,#1]
+2 b @fast_sweep_unlock
+fast_sweep_yield:
+; Preserve newly queued native work. Restore RF before letting it resume.
+2 ldrb r0,[r4]
+2 cmp r0,#1
+2 bne @fast_sweep_unlock
+4 bl @fast_sweep_release
+2 movs r0,#0
+2 strb r0,[r4,#3]
+4 bl 0x08031408
+2 str r0,[r4,#4]
+fast_sweep_unlock:
+4 msr primask,r8
+fast_sweep_return:
+4 pop.w {r4,r5,r6,r7,r8,r9,r10,pc}
+
+fast_send_frame:
+; Native sender already includes a 600 us transmit dwell and SIDLE cleanup.
+; Do not add a second per-packet delay.
+4 b.w 0x0802cadc
+
+
+; Start/stop are the only RF interfaces exposed to the screen.
+fast_sweep_start:
+2 push {r4,lr}
+4 bl @fast_sweep_stop
+4 addr r4,@STATE
+4 bl 0x08031408
+4 add.w r0,r0,#@FIRST_CH_MS
+2 str r0,[r4,#4]
+2 movs r3,#0
+2 strb r3,[r4,#2]
+2 strb r3,[r4,#3]
+2 strb r3,[r4,#8]
+2 movs r3,#@SWEEP_ACTIVE
+2 strb r3,[r4,#1]
+2 pop {r4,pc}
+
+fast_sweep_stop:
+4 stmdb sp!,{r4,r5,r6,lr}
+4 mrs r6,primask
+2 cpsid i
+4 addr r4,@STATE
+2 movs r0,#0
+2 strb r0,[r4,#1]
+4 bl @fast_sweep_release
+4 msr primask,r6
+4 pop.w {r4,r5,r6,pc}
+
+; Caller holds PRIMASK. This routine also serves cancel and interference paths.
+fast_sweep_release:
+4 stmdb sp!,{r4,r5,r6,lr}
+4 addr r4,@STATE
+2 ldrb r0,[r4]
+2 cmp r0,#1
+2 bne @fast_release_done
+2 movs r0,#0
+2 strb r0,[r4,#20]
+2 ldrb r0,[r4,#18]
+2 ldrb r1,[r4,#10]
+2 cmp r0,r1
+2 beq @fast_release_id
+4 bl 0x0802efc8
+fast_release_id:
+2 ldrb r0,[r4,#19]
+2 ldrb r1,[r4,#11]
+2 cmp r0,r1
+2 beq @fast_release_idle
+4 bl 0x0802f040
+fast_release_idle:
+2 movs r0,#0x36
+4 bl 0x0802e88c
+2 movs r0,#0
+2 strb r0,[r4]
+fast_release_done:
+4 pop.w {r4,r5,r6,pc}
+
+; Cover direct send callers as well as A9/D5 request wrappers.
+fast_fifo4_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 bne @fast_fifo4_native
+4 addr r12,@STATE
+4 ldrb.w r12,[r12,#20]
+4 cmp.w r12,#1
+2 bne @fast_fifo_denied
+fast_fifo4_native:
+2 push {r4,lr}
+4 bl 0x0802ec64
+4 b.w 0x0802edca
+fast_fifo2_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 bne @fast_fifo2_native
+4 addr r12,@STATE
+4 ldrb.w r12,[r12,#20]
+4 cmp.w r12,#1
+2 bne @fast_fifo_denied
+fast_fifo2_native:
+2 push {r4,lr}
+4 bl 0x0802ec64
+4 b.w 0x0802ee32
+fast_fifo_denied:
+2 bx lr
+
+; Defer queued native frames without consuming them while RF is owned.
+fast_queue_gate:
+4 addr r12,@STATE
+4 ldrb.w r12,[r12]
+4 cmp.w r12,#1
+2 beq @fast_fifo_denied
+4 addr r3,@RF_CACHE+3
+2 ldrb r3,[r3]
+4 b.w 0x0802eea0
+
+; Keep SettingsView's native left-edge swipe bar (VIEW+0x37EC) above SM_OVERLAY
+; by inserting SM_OVERLAY immediately after the scroll container (VIEW+0x98).
+fast_menu_case:
+2 mov r0,r5
+4 bl @sm_enter
+4 addr r1,@SM_OVERLAY
+2 ldr r2,[r1,#0x14]
+2 adds r0,r5,#4
+2 cmp r0,r2
+2 bne @fast_menu_case_done
+4 bl 0x08096cee
+2 adds r0,r5,#4
+4 add.w r1,r5,#0x98
+4 addr r2,@SM_OVERLAY
+4 bl 0x08096d1c
+2 adds r0,r5,#4
+4 bl 0x0809ee6c
+fast_menu_case_done:
+4 b.w 0x0808e6e8
+
